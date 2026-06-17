@@ -16,31 +16,26 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 
-# ==========================================
-# 1. CUSTOM DATA CLEANER
-# ==========================================
+# CUSTOM DATA CLEANER
+# -------------------------------------------------------------------------
 class DirtyDataCleaner(BaseEstimator, TransformerMixin):
-    """
-    Custom transformer for cleaning dirty input data before preprocessing.
-
-    This cleaner fixes real data quality issues only:
-    - inconsistent category spelling and casing
-    - missing values that may appear as strings
-    - invalid numerical values
-
-    The previous feature crossing column has been removed because it reduces
-    interpretability and can make SHAP explanations less meaningful.
-    """
+    # This sklearn transformer cleans dirty input data before other preprocessing steps.
+    # It matches the project report: dirty category labels, text missing values, and invalid numbers are fixed inside the pipeline.
+    # The cleaner uses fixed rules, so the same rules are applied during training, testing, validation prediction, and user input prediction.
+    # It does not create feature-crossing columns. The model keeps the six original inputs so SHAP can explain age, sex, bmi, children, smoker, and region directly.
 
     def fit(self, X, y=None):
         return self
 
     @staticmethod
     def clean_category(series, mapping=None):
-        """Normalize categorical values while keeping missing values as real NaN."""
+        # Normalize one categorical column before one-hot encoding.
+        # The method changes text to lowercase, removes extra spaces, and maps known variants such as M to male or Y to yes.
+        # Text values that mean missing data are changed back to np.nan so SimpleImputer can fill them later.
         cleaned = series.astype(str).str.lower().str.strip()
 
-        # Convert common text representations of missing values back to real NaN.
+        # Convert common text forms of missing data back to real NaN.
+        # This lets the imputer fill them in a controlled way later.
         cleaned = cleaned.replace({
             "nan": np.nan,
             "none": np.nan,
@@ -56,7 +51,8 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
     def transform(self, X):
         X_clean = X.copy()
 
-        # Standardize sex values such as M, F, man, and woman.
+        # Standardize sex values so different forms mean the same category.
+        # Examples: M and man become male; F and woman become female.
         if "sex" in X_clean.columns:
             X_clean["sex"] = self.clean_category(
                 X_clean["sex"],
@@ -68,7 +64,7 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
                 }
             )
 
-        # Standardize smoker values such as Y and N.
+        # Standardize smoker values so Y and N match yes and no.
         if "smoker" in X_clean.columns:
             X_clean["smoker"] = self.clean_category(
                 X_clean["smoker"],
@@ -78,11 +74,12 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
                 }
             )
 
-        # Standardize region text formatting.
+        # Standardize region names by using lowercase text and removing extra spaces.
         if "region" in X_clean.columns:
             X_clean["region"] = self.clean_category(X_clean["region"])
 
-        # Convert numerical columns safely and mark invalid values as missing.
+        # Convert numerical columns safely.
+        # Values outside the valid project ranges are not deleted here; they are marked as missing for later imputation.
         if "age" in X_clean.columns:
             X_clean["age"] = pd.to_numeric(X_clean["age"], errors="coerce")
             X_clean.loc[(X_clean["age"] < 0) | (X_clean["age"] > 120), "age"] = np.nan
@@ -98,16 +95,12 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
         return X_clean
 
 
-# ==========================================
-# 2. HELPER FUNCTIONS
-# ==========================================
+# HELPER FUNCTIONS
+# -------------------------------------------------------------------------
 def make_one_hot_encoder():
-    """
-    Create a OneHotEncoder that works with both newer and older scikit-learn versions.
-
-    Newer versions use sparse_output=False.
-    Older versions use sparse=False.
-    """
+    # Create OneHotEncoder for categorical features.
+    # handle_unknown="ignore" lets the app predict new data even if a category not seen in training appears.
+    # The try/except keeps the code working with both newer and older scikit-learn versions.
     try:
         return OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     except TypeError:
@@ -115,13 +108,9 @@ def make_one_hot_encoder():
 
 
 def find_data_file(filename):
-    """
-    Find a data file from common project locations.
-
-    The first path keeps the original project structure:
-    project_root/data/insurance.csv
-    The other paths also support running this script in the same folder as the CSV.
-    """
+    # Search for a CSV file in the common project folders.
+    # This supports the report structure where datasets may be stored in a data folder.
+    # It also supports running the script in the same folder as the CSV files.
     current_dir = os.path.dirname(os.path.abspath(__file__))
     candidate_paths = [
         os.path.join(current_dir, "..", "data", filename),
@@ -136,9 +125,8 @@ def find_data_file(filename):
     raise FileNotFoundError(f"Could not find '{filename}' in the expected project folders.")
 
 
-# ==========================================
-# 3. MAIN APPLICATION CLASS
-# ==========================================
+# MAIN APPLICATION CLASS
+# -------------------------------------------------------------------------
 class MLPRegressionApp:
     def __init__(self, root):
         self.root = root
@@ -159,15 +147,17 @@ class MLPRegressionApp:
             data_path = find_data_file("insurance.csv")
             self.df = pd.read_csv(data_path)
 
-            # Remove full row duplicates.
+            # Remove full duplicate rows before the train/test split.
+            # This avoids repeated records giving the same client too much influence during training.
             self.df = self.df.drop_duplicates()
 
-            # Clean the target variable.
-            # This handles values such as "$12,345.67" and missing labels.
+            # Clean the target column named charges.
+            # Regular expression removes dollar signs, commas, and other non-numeric symbols before numeric conversion.
             cleaned_charges = self.df["charges"].astype(str).str.replace(r"[^\d.]", "", regex=True)
             self.df["charges"] = pd.to_numeric(cleaned_charges, errors="coerce")
 
-            # The target must be present and non-negative because the model uses log1p.
+            # Keep only rows with valid non-negative charges.
+            # This is required for supervised regression and also safe for the log1p target transform used by the MLP.
             self.df = self.df.dropna(subset=["charges"])
             self.df = self.df[self.df["charges"] >= 0]
 
@@ -181,12 +171,13 @@ class MLPRegressionApp:
                 random_state=42
             )
 
-            # Store original feature groups so SHAP can be reported at the human-readable level.
+            # Define the same six original input features used in the report: age, sex, bmi, children, smoker, and region.
+            # Numerical and categorical columns need different preprocessing steps.
             self.numeric_features = ["age", "bmi", "children"]
             self.categorical_features = ["sex", "smoker", "region"]
 
-            # SHAP is calculated on these original input columns, not on one-hot encoded columns.
-            # This avoids invalid one-hot combinations and makes explanations easier to understand.
+            # SHAP explanations are reported on the original input columns, not on the one-hot encoded matrix.
+            # This keeps the result easy to read, for example smoker, age, and bmi instead of artificial dummy columns.
             self.raw_feature_names = ["age", "sex", "bmi", "children", "smoker", "region"]
 
             numeric_transformer = Pipeline(steps=[
@@ -206,8 +197,9 @@ class MLPRegressionApp:
                 ]
             )
 
-            # The target is log-transformed because insurance charges are usually right-skewed.
-            # The final predictions are automatically converted back to dollar values.
+            # MLPRegressor learns the relationship between the processed inputs and insurance charges.
+            # The target is wrapped with TransformedTargetRegressor because charges are right-skewed.
+            # np.log1p compresses very large charges during training, and np.expm1 converts predictions back to dollar values.
             mlp_regressor = MLPRegressor(
                 max_iter=2000,
                 early_stopping=False,
@@ -226,8 +218,9 @@ class MLPRegressionApp:
                 ("model", target_scaled_mlp)
             ])
 
-            # The feature crossing parameter has been removed from the pipeline.
-            # The model now learns only from the original input features.
+            # GridSearchCV tests several MLP settings on the training data only.
+            # CV=3 means the training data is split into three folds during tuning.
+            # The model still learns only from the six original input features, without manual feature-crossing columns.
             param_grid = {
                 "model__regressor__hidden_layer_sizes": [(32,), (64, 32), (32, 16), (64, 64)],
                 "model__regressor__activation": ["relu", "tanh"],
@@ -251,7 +244,8 @@ class MLPRegressionApp:
 
             print(f"Grid Search Complete! Best Parameters: {self.grid_search.best_params_}")
 
-            # Evaluate the final model on the unseen test set.
+            # Evaluate the best tuned pipeline on the unseen 20% test set.
+            # R2 shows explained variance, while RMSE, MAE, and MSE measure dollar prediction error.
             self.y_pred = self.best_pipeline.predict(self.X_test)
 
             mse = mean_squared_error(self.y_test, self.y_pred)
@@ -278,7 +272,8 @@ class MLPRegressionApp:
         stats_frame = tk.Frame(self.root, padx=20, pady=20)
         stats_frame.pack(side=tk.RIGHT, fill=tk.Y, anchor="ne")
 
-        # --- Stats and Validation Section ---
+        # UI analytics and validation panel.
+        # The buttons open the plots and the validation prediction table used in the presentation.
         tk.Label(
             stats_frame,
             text="MLP Analytics & Validation",
@@ -317,7 +312,7 @@ class MLPRegressionApp:
             width=26
         ).pack(pady=5)
 
-        # Display evaluation metrics.
+        # Display test-set metrics so LR and MLP can be compared using the same measures.
         metrics_label = tk.Label(
             stats_frame,
             text=self.eval_metrics_text,
@@ -342,7 +337,8 @@ class MLPRegressionApp:
             font=("Helvetica", 9, "bold")
         ).pack(pady=5)
 
-        # --- Input Section ---
+        # User input section.
+        # These fields match the six original dataset features.
         tk.Label(
             input_frame,
             text="Client Information Input",
@@ -407,7 +403,8 @@ class MLPRegressionApp:
         self.result_label.grid(row=8, column=0, columnspan=2, sticky="w")
 
     def create_input_dataframe_from_ui(self):
-        """Validate the current UI values and convert them into a one-row DataFrame."""
+        # Check the UI input values before prediction.
+        # The model expects the same six raw features used in training, so this method returns a one-row DataFrame with those columns.
         age = int(self.age_var.get())
         if not (0 <= age <= 120):
             raise ValueError("Age must be between 0 and 120.")
@@ -441,7 +438,8 @@ class MLPRegressionApp:
             messagebox.showerror("Prediction Error", f"Failed to make prediction: {str(e)}")
 
     def predict_validation_data(self):
-        """Load the validation dataset, predict charges, and display the results in a table."""
+        # Load validation_dataset.csv, generate predicted charges, and show them in a table.
+        # The validation file has no charges column, so it is used only for prediction output, not for R2, RMSE, MAE, or MSE.
         try:
             val_path = find_data_file("validation_dataset.csv")
             val_df = pd.read_csv(val_path)
@@ -483,7 +481,8 @@ class MLPRegressionApp:
             messagebox.showerror("Error", f"Failed to predict validation set: {str(e)}")
 
     def plot_scatter(self):
-        """Plot actual charges against predicted charges on the test set."""
+        # Draw the Actual vs Predicted plot for the test set.
+        # Points close to the red diagonal line mean the predicted charge is close to the real charge.
         plt.figure(figsize=(8, 6))
         plt.scatter(self.y_test, self.y_pred, alpha=0.6, color="orange")
         plt.plot(
@@ -499,7 +498,8 @@ class MLPRegressionApp:
         plt.show()
 
     def plot_loss_curve(self):
-        """Plot the training loss curve of the selected MLP model."""
+        # Draw the MLP training loss curve.
+        # The loss value should fall and then become stable if the neural network is learning properly.
         plt.figure(figsize=(8, 6))
 
         if hasattr(self.best_mlp, "loss_curve_"):
@@ -516,25 +516,29 @@ class MLPRegressionApp:
             )
 
     def predict_raw_features_for_shap(self, X_input):
-        """
-        Prediction wrapper used by SHAP.
-
-        SHAP must explain the original input features, not the one-hot encoded matrix.
-        The wrapper converts SHAP's input back into a DataFrame and then calls the
-        full fitted pipeline. The pipeline performs cleaning, imputation, scaling,
-        one-hot encoding, and final dollar prediction internally.
-        """
+        # Prediction function used by SHAP KernelExplainer.
+        # SHAP sends many sampled versions of the input data to this function.
+        # The function converts those samples back to the six original feature columns and then uses the full fitted pipeline.
+        # This means cleaning, imputation, scaling, one-hot encoding, log-target inverse conversion, and dollar prediction all stay inside the model pipeline.
         if isinstance(X_input, pd.DataFrame):
             X_df = X_input.copy()
         else:
             X_df = pd.DataFrame(X_input, columns=self.raw_feature_names)
 
         # Keep only the expected raw feature columns in the original order.
+        # This prevents SHAP samples from being sent to the model with missing or extra columns.
         X_df = X_df[self.raw_feature_names]
         return self.best_pipeline.predict(X_df)
 
     def get_shap_explainer(self):
-        """Create and cache a SHAP explainer for raw input features and dollar predictions."""
+        # Create and reuse the SHAP explainer.
+        # SHAP stands for SHapley Additive exPlanations.
+        # Its idea comes from Shapley values: each feature is treated like a player, and the prediction is the team result.
+        # SHAP estimates how much the prediction changes when a feature is added to different feature groups.
+        # The expected value is the baseline prediction from the background data.
+        # A positive SHAP value pushes the insurance charge higher than the baseline.
+        # A negative SHAP value pushes the charge lower than the baseline.
+        # KernelExplainer is model-agnostic, so it can explain the MLP pipeline even though the neural network is not a simple linear formula.
         if self.shap_explainer is None:
             background_size = min(50, len(self.X_train))
             self.shap_background_data = (
@@ -543,9 +547,10 @@ class MLPRegressionApp:
                 .reset_index(drop=True)
             )
 
-            # KernelExplainer is intentionally applied to raw input features.
-            # This avoids explaining artificial one-hot columns such as smoker_yes and smoker_no.
-            # It also avoids invalid one-hot combinations during SHAP perturbation.
+            # Use a small background sample to represent the normal prediction baseline.
+            # KernelExplainer changes feature values in sampled coalitions and calls the prediction wrapper many times.
+            # It is applied to raw input features, so the explanation stays at the level of smoker, age, bmi, children, region, and sex.
+            # This also avoids explaining artificial one-hot columns such as smoker_yes and smoker_no.
             self.shap_explainer = shap.KernelExplainer(
                 self.predict_raw_features_for_shap,
                 self.shap_background_data
@@ -555,7 +560,8 @@ class MLPRegressionApp:
 
     @staticmethod
     def normalize_shap_values(shap_values):
-        """Convert SHAP output into a 2D array with shape (samples, raw_features)."""
+        # Put SHAP output into a normal 2D shape: rows are samples and columns are original features.
+        # Different SHAP versions may return lists or 3D arrays, so this helper makes the later plotting code stable.
         if isinstance(shap_values, list):
             shap_values = shap_values[0]
 
@@ -571,7 +577,8 @@ class MLPRegressionApp:
 
     @staticmethod
     def format_feature_value(value):
-        """Format a feature value for display in a local SHAP chart."""
+        # Format one input value for labels in the local SHAP chart.
+        # Numbers are rounded and missing values are shown as "missing".
         if pd.isna(value):
             return "missing"
 
@@ -581,13 +588,10 @@ class MLPRegressionApp:
         return str(value)
 
     def plot_shap_importance(self):
-        """
-        Plot global SHAP importance for the original input features.
-
-        This chart should be compared with common online project conclusions.
-        It shows overall importance across many test records, not the direction
-        of one specific user's prediction.
-        """
+        # Plot global SHAP importance for the original input features.
+        # This is a global explanation because it averages the absolute SHAP values over many test records.
+        # A larger mean absolute SHAP value means the feature changes model predictions more strongly overall.
+        # The plot should show the main risk drivers described in the report, especially smoker, age, and bmi.
         try:
             explainer = self.get_shap_explainer()
 
@@ -616,13 +620,10 @@ class MLPRegressionApp:
             messagebox.showerror("SHAP Error", f"Failed to calculate SHAP values: {str(e)}")
 
     def plot_current_input_shap_contribution(self):
-        """
-        Plot signed SHAP contributions for the values currently entered in the UI.
-
-        This is a local explanation. A negative contribution does not mean the feature
-        is unimportant. It means the current value pushes this specific prediction
-        below the background baseline.
-        """
+        # Plot local SHAP values for the current UI input.
+        # This explains one specific prediction, not the whole model.
+        # Each bar shows how one feature value moves the prediction away from the SHAP baseline.
+        # A negative bar does not mean the feature is useless. It only means this value lowers this one prediction.
         try:
             input_data = self.create_input_dataframe_from_ui()
             prediction = self.best_pipeline.predict(input_data)[0]

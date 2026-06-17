@@ -15,31 +15,25 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 
-# ==========================================
-# 1. CUSTOM DATA CLEANER
-# ==========================================
+# CUSTOM DATA CLEANER
+# -------------------------------------------------------------------------
 class DirtyDataCleaner(BaseEstimator, TransformerMixin):
-    """
-    Custom transformer for cleaning dirty input data before preprocessing.
-
-    This cleaner is aligned with the final MLP implementation. It only fixes
-    real data quality issues and does not create additional engineered features.
-
-    It handles:
-    - inconsistent category spelling and casing
-    - missing values that may appear as strings
-    - invalid numerical values
-    """
+    # This sklearn transformer cleans dirty input data before preprocessing.
+    # It is aligned with the MLP version so the baseline model is compared fairly.
+    # The cleaner fixes category spelling, text missing values, and invalid numbers, but it does not create extra engineered features.
 
     def fit(self, X, y=None):
         return self
 
     @staticmethod
     def clean_category(series, mapping=None):
-        """Normalize categorical values while keeping missing values as real NaN."""
+        # Normalize one categorical column before one-hot encoding.
+        # The method changes text to lowercase, removes extra spaces, and maps known variants such as M to male or Y to yes.
+        # Text values that mean missing data are changed back to np.nan so SimpleImputer can fill them later.
         cleaned = series.astype(str).str.lower().str.strip()
 
-        # Convert common text representations of missing values back to real NaN.
+        # Convert common text forms of missing data back to real NaN.
+        # This lets the imputer fill them in a controlled way later.
         cleaned = cleaned.replace({
             "nan": np.nan,
             "none": np.nan,
@@ -55,7 +49,8 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
     def transform(self, X):
         X_clean = X.copy()
 
-        # Standardize sex values such as M, F, man, and woman.
+        # Standardize sex values so different forms mean the same category.
+        # Examples: M and man become male; F and woman become female.
         if "sex" in X_clean.columns:
             X_clean["sex"] = self.clean_category(
                 X_clean["sex"],
@@ -67,7 +62,7 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
                 }
             )
 
-        # Standardize smoker values such as Y and N.
+        # Standardize smoker values so Y and N match yes and no.
         if "smoker" in X_clean.columns:
             X_clean["smoker"] = self.clean_category(
                 X_clean["smoker"],
@@ -77,11 +72,12 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
                 }
             )
 
-        # Standardize region text formatting.
+        # Standardize region names by using lowercase text and removing extra spaces.
         if "region" in X_clean.columns:
             X_clean["region"] = self.clean_category(X_clean["region"])
 
-        # Convert numerical columns safely and mark invalid values as missing.
+        # Convert numerical columns safely.
+        # Values outside the valid project ranges are not deleted here; they are marked as missing for later imputation.
         if "age" in X_clean.columns:
             X_clean["age"] = pd.to_numeric(X_clean["age"], errors="coerce")
             X_clean.loc[(X_clean["age"] < 0) | (X_clean["age"] > 120), "age"] = np.nan
@@ -97,16 +93,12 @@ class DirtyDataCleaner(BaseEstimator, TransformerMixin):
         return X_clean
 
 
-# ==========================================
-# 2. HELPER FUNCTIONS
-# ==========================================
+# HELPER FUNCTIONS
+# -------------------------------------------------------------------------
 def make_one_hot_encoder():
-    """
-    Create a OneHotEncoder that works with both newer and older scikit-learn versions.
-
-    Newer versions use sparse_output=False.
-    Older versions use sparse=False.
-    """
+    # Create OneHotEncoder for categorical features.
+    # handle_unknown="ignore" lets the app predict new data even if a category not seen in training appears.
+    # The try/except keeps the code working with both newer and older scikit-learn versions.
     try:
         return OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     except TypeError:
@@ -114,13 +106,9 @@ def make_one_hot_encoder():
 
 
 def find_data_file(filename):
-    """
-    Find a data file from common project locations.
-
-    The first path keeps the original project structure:
-    project_root/data/insurance.csv
-    The other paths also support running this script in the same folder as the CSV.
-    """
+    # Search for a CSV file in the common project folders.
+    # This supports the report structure where datasets may be stored in a data folder.
+    # It also supports running the script in the same folder as the CSV files.
     current_dir = os.path.dirname(os.path.abspath(__file__))
     candidate_paths = [
         os.path.join(current_dir, "..", "data", filename),
@@ -135,9 +123,8 @@ def find_data_file(filename):
     raise FileNotFoundError(f"Could not find '{filename}' in the expected project folders.")
 
 
-# ==========================================
-# 3. MAIN APPLICATION CLASS
-# ==========================================
+# MAIN APPLICATION CLASS
+# -------------------------------------------------------------------------
 class LinearRegressionApp:
     def __init__(self, root):
         self.root = root
@@ -150,24 +137,27 @@ class LinearRegressionApp:
         self.build_ui()
 
     def load_and_train_model(self):
-        """Load the data, build the preprocessing pipeline, and train the LR model."""
+        # Load insurance.csv, clean the target, build the preprocessing pipeline, and train Linear Regression.
+        # Linear Regression is the simple baseline model in the project, so there is no target log transform and no hyperparameter search here.
         try:
             print("Loading data, cleaning target values, and training Linear Regression...")
 
             data_path = find_data_file("insurance.csv")
             self.df = pd.read_csv(data_path)
 
-            # Remove full row duplicates.
+            # Remove full duplicate rows before the train/test split.
+            # This avoids repeated records giving the same client too much influence during training.
             self.df = self.df.drop_duplicates()
 
-            # Clean the target variable.
-            # This handles values such as "$12,345.67" and missing labels.
+            # Clean the target column named charges.
+            # Regular expression removes dollar signs, commas, and other non-numeric symbols before numeric conversion.
             cleaned_charges = self.df["charges"].astype(str).str.replace(r"[^\d.]", "", regex=True)
             self.df["charges"] = pd.to_numeric(cleaned_charges, errors="coerce")
 
             initial_len = len(self.df)
 
-            # The target must be present and non-negative for insurance charge prediction.
+            # Keep only rows with valid non-negative charges.
+            # Supervised regression needs a real target value for every training row.
             self.df = self.df.dropna(subset=["charges"])
             self.df = self.df[self.df["charges"] >= 0]
 
@@ -205,8 +195,9 @@ class LinearRegressionApp:
                 ]
             )
 
-            # Linear Regression is kept unchanged as the baseline model.
-            # Only the cleaning and preprocessing logic is aligned with the final MLP version.
+            # Linear Regression is kept as the baseline model described in the report.
+            # It learns a linear and additive relationship after imputation, scaling, and one-hot encoding.
+            # The cleaning and preprocessing are aligned with MLP so the model comparison is fair.
             self.pipeline = Pipeline(steps=[
                 ("cleaner", DirtyDataCleaner()),
                 ("preprocessor", preprocessor),
@@ -215,7 +206,8 @@ class LinearRegressionApp:
 
             self.pipeline.fit(self.X_train, self.y_train)
 
-            # Evaluate the model on the unseen test set.
+            # Evaluate the baseline model on the unseen 20% test set.
+            # R2 shows explained variance, while RMSE, MAE, and MSE measure dollar prediction error.
             self.y_pred = self.pipeline.predict(self.X_test)
 
             mse = mean_squared_error(self.y_test, self.y_pred)
@@ -236,14 +228,15 @@ class LinearRegressionApp:
             messagebox.showerror("Data Error", f"Failed to load or train data: {str(e)}")
 
     def build_ui(self):
-        """Build the graphical user interface."""
+        # Build the Tkinter interface for input, prediction, test-set metrics, and validation-set output.
         input_frame = tk.Frame(self.root, padx=20, pady=20)
         input_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         stats_frame = tk.Frame(self.root, padx=20, pady=20)
         stats_frame.pack(side=tk.RIGHT, fill=tk.Y, anchor="ne")
 
-        # Statistics and validation section.
+        # UI statistics and validation panel.
+        # The button opens the Actual vs Predicted plot used to visually check the baseline result.
         tk.Label(
             stats_frame,
             text="Statistics & Validation",
@@ -258,7 +251,7 @@ class LinearRegressionApp:
             width=22
         ).pack(pady=5)
 
-        # Display evaluation metrics.
+        # Display test-set metrics so LR and MLP can be compared using the same measures.
         metrics_label = tk.Label(
             stats_frame,
             text=self.eval_metrics_text,
@@ -283,7 +276,8 @@ class LinearRegressionApp:
             font=("Helvetica", 9, "bold")
         ).pack(pady=5)
 
-        # Input section.
+        # User input section.
+        # These fields match the six original dataset features.
         tk.Label(
             input_frame,
             text="Client Information Input",
@@ -348,7 +342,8 @@ class LinearRegressionApp:
         self.result_label.grid(row=8, column=0, columnspan=2, sticky="w")
 
     def predict_charge(self):
-        """Collect user input and predict the insurance charge using the LR pipeline."""
+        # Collect user input and predict the insurance charge with the fitted LR pipeline.
+        # The user input uses the same six raw features as the training data.
         try:
             age = int(self.age_var.get())
             if not (0 <= age <= 120):
@@ -384,7 +379,8 @@ class LinearRegressionApp:
             )
 
     def predict_validation_data(self):
-        """Load the validation dataset, predict charges, and display the results in a table."""
+        # Load validation_dataset.csv, generate LR predicted charges, and show them in a table.
+        # The validation file has no charges column, so it is used only for prediction output, not for R2, RMSE, MAE, or MSE.
         try:
             val_path = find_data_file("validation_dataset.csv")
             val_df = pd.read_csv(val_path)
@@ -426,7 +422,8 @@ class LinearRegressionApp:
             messagebox.showerror("Error", f"Failed to predict validation set: {str(e)}")
 
     def plot_scatter(self):
-        """Generate the Actual vs Predicted scatter plot."""
+        # Draw the Actual vs Predicted plot for the LR test set.
+        # Points close to the red diagonal line mean the predicted charge is close to the real charge.
         plt.figure(figsize=(8, 6))
         plt.scatter(self.y_test, self.y_pred, alpha=0.6, color="blue")
         plt.plot(
